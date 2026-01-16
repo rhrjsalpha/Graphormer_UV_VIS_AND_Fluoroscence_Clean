@@ -4,7 +4,10 @@ from typing import Iterable
 from typing import Optional, List, Tuple, Dict
 # from click.formatting import iter_rows
 from rdkit import Chem
+import warnings
 
+# GP.data_prepare.Chem_Graph_Util 할때 경로 못찾는 오류가 한번 난 적 있어서 혹시 몰라서 넣음
+# 나중에 해결 되면 이거 없애고, _mol_from_text_fallback 도 없애야 함
 try:
     from GP.data_prepare.Chem_Graph_Utils import mol_from_text
 except Exception:
@@ -15,6 +18,23 @@ def _max_degree_from_df(
     mol_col_candidates=("InChI","inchi","smiles","SMILES"),
     sample_rows: Optional[int] = 2000,  # int | None → Optional[int]   # 속도 위해 일부만 스캔
 ) -> int:
+    """
+    중요 : 전체 데이터에 있는 분자들의 원자 결합을 확인하여
+    Graphormer의 in-degree / out-degree embedding 크기를 결정한다.
+
+    RDKit의 atom.GetDegree()는 결합 차수와 무관하게
+    '연결된 이웃 원자의 개수'를 의미한다.
+
+    예:
+    - 탄소에 대해 이중결합 1개 + 단일결합 2개 → degree = 3
+
+    데이터에서 관측된 최대 degree가 3 이하인 경우에도,
+    sp3 탄소 등 degree = 4인 일반적인 분자를 안전하게 처리하기 위해
+    최소 degree embedding 크기를 4로 보장
+
+    또한 embedding index 0은 padding / special token 용도로 사용되므로
+    최종 반환값은 max(dmax, 3) + 1
+    """
     mol_col = next((c for c in mol_col_candidates if c in df.columns), None)
     if mol_col is None:
         return 4  # 안전 폴백
@@ -37,6 +57,9 @@ def _max_degree_from_df(
     return max(dmax, 3) + 1  # 최소 4 보장
 
 def _normalize_token(s: str) -> str:
+    """
+    "water +ETHANOL " -> "Ethanol + Water"
+    """
     s = ("" if s is None or (isinstance(s, float) and np.isnan(s)) else str(s)).strip()
     if not s:
         return "Unknown"
@@ -46,6 +69,7 @@ def _normalize_token(s: str) -> str:
 def _normalize_solvent_cell(cell: str) -> str:
     """
     'ethanol + water + ethanol' -> 'Ethanol + Water' (중복 제거 + 정렬 + 포맷 통일)
+    유전상수 말고 Solvent 를 Class 로써 넣을때 사용됨
     """
     if cell is None or (isinstance(cell, float) and np.isnan(cell)):
         return "Unknown"
@@ -77,7 +101,7 @@ def build_vocabs_from_df(
                         if pd.api.types.is_object_dtype(df_proc[c]) or
                            pd.api.types.is_string_dtype(df_proc[c]) or
                            pd.api.types.is_categorical_dtype(df_proc[c])]
-        for c in ["type", "Type", "pH", "pH_label", "Solvent"]:
+        for c in ["type", "Type", "pH", "pH_label", "Solvent"]: # 사용하는 명목형 컬럼들
             if c in df_proc.columns and c not in nominal_cols:
                 nominal_cols.append(c)
 
@@ -96,13 +120,13 @@ def build_vocabs_from_df(
             continue
 
         if col in plus_split_cols:
-            # 개별 토큰의 합집합으로 vocab 생성
+            # 개별 토큰의 합집합으로 vocab 생성 : 두용매가 + 로 연결된 경우
             token_set = set()
             for val in df_proc[col].astype(str):
                 if not val or val == "nan":
                     token_set.add("Unknown")
                     continue
-                # 정규화된 형태: 'A + B' → 토큰 분리
+                # 정규화된 형태: 'A + B' → 토큰 분리 : "Ethanol + Water" → ["Ethanol", "Water"]
                 tokens = [t.strip() for t in val.split("+")]
                 for t in tokens:
                     t = _normalize_token(t)
@@ -140,7 +164,16 @@ def _mol_from_text_fallback(text: str):
 
 def _read_mol(text: str):
     if mol_from_text is not None:
-        return mol_from_text(text)
+        m = mol_from_text(text)
+        if m is not None:
+            return m
+
+        warnings.warn(
+            "[mol_from_text returned None → using RDKit fallback]",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+
     return _mol_from_text_fallback(text)
 
 def build_atomic_num_vocab_from_dfs(
@@ -328,7 +361,7 @@ def generate_graphormer_config(dataset_path_list: List[str],
         df_all,
         nominal_cols=nominal_cols ,  # 명목형
         continuous_cols=cont_cols_user,  # 연속형
-        plus_split_cols=("Solvent",),  # ← 콤마 꼭!
+        plus_split_cols=("Solvent",),
     )
 
     GLOBAL_FEATURE_VOCABS_dict = {name: nominal_feature_vocab[name] for name in nominal_cols}
@@ -364,5 +397,3 @@ if __name__ == "__main__":
     print(config)
     for key, value in config.items():
         print(key, value)
-
-

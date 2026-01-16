@@ -15,7 +15,7 @@ def evaluate_model_metrics(model, dataloader, target_type, device, soft_dtw_fn, 
 
     # 스펙트럼별 결과 저장용 리스트 초기화
     # Initialize lists for individual and combined metrics
-    if target_type == "ex_prob":
+    if target_type == "ex_prob": # (eV, 흡수강도) 예측을 하려 했던 흔적, 사용하지 않음
         sid_spectrum_ex, sid_spectrum_prob, sid_spectrum_combined = [], [], []
         sis_spectrum_ex, sis_spectrum_prob, sis_spectrum_combined = [], [], []
         r2_spectrum_ex, r2_spectrum_prob, r2_spectrum_combined = [], [], []
@@ -62,7 +62,7 @@ def evaluate_model_metrics(model, dataloader, target_type, device, soft_dtw_fn, 
                 time_end = time.time()
                 #print("to_cpu_time:", time_end-time_start)
 
-                if target_type == "ex_prob":
+                if target_type == "ex_prob": # (eV, 흡수강도) 예측을 하려 했던 흔적, 사용하지 않음
                     # 2D 인덱싱이 필요한 경우 (배치 크기 x n_pairs x 2)
                     y_true_ex = y_true[:, 0]  # ex 값들
                     y_pred_ex = y_pred[:, 0]  # 예측된 ex 값들
@@ -168,7 +168,7 @@ def evaluate_model_metrics(model, dataloader, target_type, device, soft_dtw_fn, 
                     #fastdtw_spectrum_prob.append(fastdtw_prob)
                     #fastdtw_spectrum_combined.append(fastdtw_combined)
 
-                elif target_type == "exp_spectrum":
+                elif target_type == "exp_spectrum": # 실험 스펙트럼에 대해 사용 ( 이모드만 사용하자 )
                     for i in range(targets.size(0)):
                         y_true = targets[i].cpu().numpy()
                         y_pred = outputs[i].cpu().detach().numpy()
@@ -233,7 +233,7 @@ def evaluate_model_metrics(model, dataloader, target_type, device, soft_dtw_fn, 
                         #sid_chemprop_spectrum.append(sid_chemprop)
                         #sis_chemprop_spectrum.append(sis_chemprop)
 
-                elif target_type == "nm_distribution":
+                elif target_type == "nm_distribution": # QM의 스펙트럼을 200~800nm 으로 바꾼 경우임, 하지만 QM 데이터 사용하지 않을 것이기에 사용안함
                     for i in range(targets.size(0)):
                         time_start = time.time()
                         y_true = targets[i].cpu().numpy()

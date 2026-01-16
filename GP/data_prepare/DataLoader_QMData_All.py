@@ -1,26 +1,19 @@
 import sys
 import os
-import argparse
 import pandas as pd
 import torch
 from torch.utils.data import Dataset, DataLoader
 import numpy as np
-import torch.nn as nn
-from functools import partial
 from rdkit import Chem
-from rdkit.Chem.rdchem import Atom
-from rdkit.Chem import AllChem
 from tqdm import tqdm
 import io
-from rdkit.Chem.MolStandardize import rdMolStandardize
-from GP.data_prepare.Pre_Defined_Vocab_Generator import build_vocabs_from_df ,_normalize_token, _normalize_solvent_cell
+from GP.data_prepare.Pre_Defined_Vocab_Generator import _normalize_token, _normalize_solvent_cell
 from GP.data_prepare.Chem_Graph_Utils import (
     smiles_or_inchi_to_graph,            # (text, multi_hop_max_dist, ATOM_FEATURES_VOCAB, float_feature_keys, BOND_FEATURES_VOCAB) -> dict or None
     smiles_or_inchi_to_graph_with_global, # (text, global_cat_idx, global_cont_val, ATOM_FEATURES_VOCAB, float_feature_keys, BOND_FEATURES_VOCAB, multi_hop_max_dist) -> dict or None
     smiles_or_inchi_to_graphs,
     smiles_or_inchi_to_graphs_with_global
 )
-
 
 sys.stdin = io.TextIOWrapper(sys.stdin.buffer, encoding='utf-8')
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
@@ -37,23 +30,6 @@ def get_global_feature_info(global_feature_names, PREDEFINED_VOCAB):
     global_cont_dim = len(continuous_feature_names_list)  # 수치형
 
     return nominal_feature_vocab, continuous_feature_names_list, global_cat_dim, global_cont_dim
-
-def clean_primary_component(smiles: str):
-    m = Chem.MolFromSmiles(smiles)
-    if m is None:
-        return None
-    # 1) 구조 표준화
-    m = rdMolStandardize.Cleanup(m)
-    m = rdMolStandardize.Normalize(m)
-    m = rdMolStandardize.Reionize(m)
-    m = rdMolStandardize.Uncharger().uncharge(m)
-    # 2) 혼합물일 경우 최대 중원자 조각만
-    frags = Chem.GetMolFrags(m, asMols=True, sanitizeFrags=False)
-    m = max(frags, key=lambda x: x.GetNumHeavyAtoms())
-    # 3) 입체/방향 재할당(가능할 때)
-    Chem.SanitizeMol(m)
-    Chem.AssignStereochemistry(m, force=True, cleanIt=True)
-    return Chem.MolToSmiles(m, isomericSmiles=True)
 
 class UnifiedSMILESDataset(Dataset):
     def __init__(
@@ -189,7 +165,7 @@ class UnifiedSMILESDataset(Dataset):
         self.data = self.data.loc[:, self._get_all_cols_to_load()]
 
         # Stastics to Normalize ex_prob
-        if target_type in ["ex_prob", "nm_distribution"]:
+        if target_type in ["ex_prob", "nm_distribution"]: # QM 사용 안할 예정
             ex_data = self.data[[f"ex{i}" for i in range(1, 51)]].values
             prob_data = self.data[[f"prob{i}" for i in range(1, 51)]].values
 
@@ -672,7 +648,7 @@ class UnifiedSMILESDataset(Dataset):
         }
 
     def _get_all_cols_to_load(self):
-        if self.target_type in ["ex_prob", "nm_distribution"]:
+        if self.target_type in ["ex_prob", "nm_distribution"]: # QM 사용 안할 예정
             target_cols = [f"ex{i}" for i in range(1, 51)] + [f"prob{i}" for i in range(1, 51)]
         elif self.target_type == "exp_spectrum":
             nm_min, nm_max = self.intensity_range  # 예: (200, 800)
@@ -748,7 +724,7 @@ class UnifiedSMILESDataset(Dataset):
             stacked = np.stack((ex_top, prob_top), axis=-1)
             return torch.tensor(stacked, dtype=torch.float32)
 
-        elif self.target_type == "nm_distribution":
+        elif self.target_type == "nm_distribution": # QM 사용 안할 예정
             ex = self.data[[f"ex{i}" for i in range(1, 51)]].values
             prob = self.data[[f"prob{i}" for i in range(1, 51)]].values
             nm = (1239.841984 / ex).round().astype(int)
@@ -1062,7 +1038,7 @@ def collate_fn(batch, ds):
     collated_global_cat  = _stack_opt(cat_list)
     collated_global_cont = _stack_opt(cont_list)
 
-    # ========== 🔴 여기서부터 '싱글 + 멀티'를 합쳐 단일 전역 onehot 벡터로 병합 ==========
+    # ========== 여기서부터 '싱글 + 멀티'를 합쳐 단일 전역 onehot 벡터로 병합 ==========
     def _split_tokens(cell: str):
         if not isinstance(cell, str) or not cell.strip():
             return []
@@ -1100,11 +1076,11 @@ def collate_fn(batch, ds):
                          if multi_blocks else collated_global_cat
 
     # 단일 메타 생성 (싱글 + 멀티 모두 포함)
-    single_names = list(getattr(ds, "global_single_cols", []))                  # 예: ["pH_label","type"]
+    single_names = list(getattr(ds, "global_single_cols", []))                  # 예: ["pH_label","dielectric_constant_avg"]
     single_sizes = list(getattr(ds, "global_single_sizes", []))                 # 예: [3,1]
 
-    concat_names   = single_names + multi_names                                 # 예: ["pH_label","type","Solvent"]
-    concat_sizes   = single_sizes + multi_sizes                                  # 예: [3,1,|V_solvent|]
+    concat_names   = single_names + multi_names                                 # 예: ["pH_label","dielectric_constant_avg"]
+    concat_sizes   = single_sizes + multi_sizes                                  # 예: [3,1] 3+1 = 4
     concat_offsets = np.cumsum([0] + concat_sizes[:-1]).tolist()
     concat_vocabs  = {n: list(ds.nominal_feature_vocab[n]) for n in concat_names}
     concat_types   = (["single"] * len(single_names)) + (["multi"] * len(multi_names))
@@ -1127,7 +1103,7 @@ def collate_fn(batch, ds):
         if x_cat_onehot_meta is not None:
             res["x_cat_onehot_meta"] = x_cat_onehot_meta
 
-    # ✅ 여기서 딱 한 번만 통합 전역 one-hot + 통합 메타를 넣는다
+    # 통합 전역 one-hot + 통합 메타
     if ds.mode in ["cls_global_data", "cls_global_model"]:
         res["global_features_cat"] = global_cat_all
         res["global_features_cat_meta"] = {

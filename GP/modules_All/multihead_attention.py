@@ -1,5 +1,5 @@
 # Graphormer/G P3/modules_base_attention/multihead_attention.py
-# 재작성 2025-07-22  ★ 변경 범위 전체
+# 재작성 2025-07-22 변경 범위 전체
 
 from __future__ import annotations
 import math
@@ -8,13 +8,12 @@ import torch
 import torch.nn as nn
 from torch import Tensor
 
-# ----------(★) quant_noise 불필요 시 graceful fallback ----------
+# ---------- quant_noise 불필요 시 graceful fallback ----------
 try:
     from GP.modules_All.quant_noise import quant_noise
 except ModuleNotFoundError:              #
     def quant_noise(layer, *_, **__) -> nn.Module:  #
         return layer                                #
-
 
 class MultiheadAttention(nn.Module):
     r"""PyTorch-native multi-head attention (+ optional bias-kv)."""
