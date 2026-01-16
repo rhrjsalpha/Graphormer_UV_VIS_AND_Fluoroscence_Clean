@@ -21,19 +21,19 @@ from GP.After_Training_Module.Caculate_Visualize_Each_Molecule_new import (
 )
 
 # ---------------------------------------------------------------------
-# 유틸: config에 대한 짧은 서명(slug, sig) 생성
+# Utility: generate a short configuration signature (slug, sig)
 # ---------------------------------------------------------------------
 def _make_config_slug_and_sig(cfg: Dict[str, Any]) -> tuple[str, str]:
     keys = [
-        # 모델/인퍼런스 공통
+        # Model / inference common parameters
         "mode","target_type","embedding_dim","num_encoder_layers","num_attention_heads",
         "activation_fn","dropout","attention_dropout","activation_dropout",
         "intensity_normalize","intensity_range","ex_normalize","prob_normalize",
         "multi_hop_max_dist","attn_bias_w",
-        # 옵티마이저 기본값
+        # Optimizer base parameters
         "base_weight_decay",
         "base_learning_rate",
-        # 출력 헤드 관련
+        # Output head–related parameters
         "output_size",
         "out_num_layers","out_hidden_dims","out_activation","out_final_activation",
         "out_bias","out_dropout","out_build_in_forward","out_freeze","out_init","out_const_value",
@@ -46,8 +46,9 @@ def _make_config_slug_and_sig(cfg: Dict[str, Any]) -> tuple[str, str]:
 
 
 # ---------------------------------------------------------------------
-# K-Fold CV + 최종 학습 (마일스톤 저장/로깅 + 그림 마일스톤 분리)
-#   - 새 training 코드에 맞춰 freeze→unfreeze를 config로 전달
+# K-Fold cross-validation + final training
+# (milestone-based checkpointing/logging + separated figure milestones)
+# - freeze → unfreeze schedule is passed via config for the training code
 # ---------------------------------------------------------------------
 def run_cv_and_final_training_milestone(
     *,

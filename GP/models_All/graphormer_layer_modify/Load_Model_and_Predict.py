@@ -21,7 +21,7 @@ from rdkit import RDLogger
 RDLogger.DisableLog("rdApp.warning")   # 경고만 끄기
 # ------------------ 유틸 ------------------
 def to_wsl_path(p: str) -> str:
-    """Windows 'C:\\...' → WSL '/mnt/c/...' 로 변환 (WSL에서 실행 시)."""
+    """Convert Windows-style paths ('C:\\...') to WSL paths ('/mnt/c/...') when running under WSL."""
     if os.name == "posix" and re.match(r"^[A-Za-z]:\\", p):
         drive = p[0].lower()
         rest = p[2:].replace("\\", "/")
@@ -29,7 +29,7 @@ def to_wsl_path(p: str) -> str:
     return p
 
 def _norm_series(val_list, n, default=None, is_cont=False):
-    """리스트 길이를 n에 맞춰 자르거나 패딩. None이면 기본값으로 채움."""
+    """Trim or pad a list to length n. If None, fill with default values."""
     if val_list is None:
         base = (0.0 if is_cont else "Unknown") if default is None else default
         return [base] * n
@@ -54,9 +54,9 @@ def _make_temp_infer_csv(
     global_defaults: Dict[str, Any] | None = None,
 ) -> str:
     """
-    최소 스키마 + 200..800 nm 컬럼(0으로 채움)으로 임시 CSV 생성.
-    - cfg['mol_col']이 'InChI'면 가능한 한 SMILES→InChI 변환, 실패 시 smiles 사용.
-    - per_globals: {"pH_label":[..], "dielectric_constant_avg":[..], "Solvent":[..], "type":[..]} 등
+    Create a temporary CSV with the minimum required schema and 200–800 nm columns filled with zeros.
+    - If cfg['mol_col'] is 'InChI', attempt SMILES → InChI conversion; fall back to SMILES on failure.
+    - per_globals: per-row global conditions such as pH_label, dielectric_constant_avg, Solvent, type, etc.
     """
     n = len(smiles_list)
     per_globals = per_globals or {}
@@ -68,7 +68,7 @@ def _make_temp_infer_csv(
 
     df = pd.DataFrame({"smiles": smiles_list})
 
-    # InChI 필요 시 변환
+    # Convert SMILES to InChI if required by configuration
     if mol_col.lower() == "inchi":
         inchi_vals = []
         for s in smiles_list:
@@ -82,11 +82,11 @@ def _make_temp_infer_csv(
         else:
             mol_col = "smiles"  # 변환 거의 실패 시 smiles로 전환
 
-    # 명목형/연속형 글로벌 피처 처리
+    #  Handle categorical and continuous global features
     vocab_dict = cfg.get("GLOBAL_FEATURE_VOCABS_dict", {}) or {}
     cont_names = cfg.get("continuous_feature_names", []) or []
 
-    # 명목형
+    # Categorical global features
     for col, vocab in vocab_dict.items():
         fallback = global_defaults.get(col)
         if fallback is None:
@@ -96,7 +96,7 @@ def _make_temp_infer_csv(
         else:
             df[col] = [fallback] * n
 
-    # 연속형
+    # Continuous global features
     for col in cont_names:
         fallback = float(global_defaults.get(col, 0.0))
         if col in per_globals:
@@ -104,7 +104,7 @@ def _make_temp_infer_csv(
         else:
             df[col] = [fallback] * n
 
-    # 기타 메타(필요 시)
+    # Additional metadata columns (if required)
     for extra in ["DataKind", "type", "Solvent", "DB", "ID", "solvent_phase",
                   "is_gas", "is_liquid", "is_solid", "is_qm", "__strat__"]:
         if extra not in df.columns:
@@ -124,7 +124,7 @@ def _make_temp_infer_csv(
             else:
                 df[extra] = ""
 
-    # 200..800 컬럼을 한 번에 생성 (fragmentation 방지)
+    # Create 200–800 nm columns in a single operation (to avoid DataFrame fragmentation)
     nm_values = list(range(int(s_nm), int(e_nm) + 1))  # ex) 200..800
     nm_df = pd.DataFrame(
         np.zeros((len(df), len(nm_values)), dtype=np.float32),
@@ -132,10 +132,10 @@ def _make_temp_infer_csv(
         index=df.index,
     )
 
-    # 수평 결합 (주의: pd.concat 사용, df.concat 아님)
+    # Horizontal concatenation (note: use pd.concat, not df.concat)
     df = pd.concat([df, nm_df], axis=1, copy=False)
 
-    # cfg에 실제 mol_col 반영
+    # Update cfg with the actual molecule column used
     cfg["mol_col"] = mol_col
 
     tmp = tempfile.NamedTemporaryFile(prefix="infer_", suffix=".csv", delete=False)
@@ -143,7 +143,7 @@ def _make_temp_infer_csv(
     return tmp.name
 
 
-# ------------------ 실행 함수(웹에서 import) ------------------
+# execution function (for web or external import)
 def execute_predict(
     smiles_list: List[str],
     ckpt_path: str,
@@ -155,9 +155,9 @@ def execute_predict(
     batch_size: int = 32,
 ) -> Dict[str, Any]:
     """
-    반환: {"x_nm":[200..800], "preds":[{"smiles": s, "y":[601]}, ...]}
-    - type은 Emission으로 강제.
-    - dielectric_list, phlabel_list, solvent_list는 per-row 적용(길이 자동 보정).
+    Returns: {"x_nm":[200..800], "preds":[{"smiles": s, "y":[601]}, ...]}
+    - The spectrum type is forcibly set to 'Emission'.
+    - dielectric_list, phlabel_list, solvent_list are applied per row (length auto-adjusted).
     """
     if device is None:
         device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -172,10 +172,10 @@ def execute_predict(
     out_size = int(cfg.get("output_size", int(e_nm - s_nm) + 1))
     x_nm = list(range(int(s_nm), int(e_nm) + 1))
 
-    # per-row 글로벌 세팅
+    # Per-row global condition settings
     n = len(smiles_list)
     per_globals = {
-        "type": ["Emission"] * n,  # ★ Emission 고정
+        "type": ["Emission"] * n,
     }
     if phlabel_list is not None:
         per_globals["pH_label"] = phlabel_list
@@ -184,7 +184,7 @@ def execute_predict(
     if solvent_list is not None:
         per_globals["Solvent"] = solvent_list
 
-    # 임시 CSV 생성
+    # Generate temporary inference CSV
     csv_path = _make_temp_infer_csv(
         smiles_list=smiles_list,
         cfg=cfg,
@@ -223,14 +223,14 @@ def execute_predict(
     loader = DataLoader(ds, batch_size=batch_size, shuffle=False,
                         collate_fn=partial(graph_collate_fn, ds=ds))
 
-    # 모델 로드
+    # Load trained model
     model = GraphormerModel(cfg, target_type="exp_spectrum").to(device)
     blob = torch.load(ckpt_path, map_location=device)
     state = blob["model"] if isinstance(blob, dict) and "model" in blob else blob
     model.load_state_dict(state, strict=False)
     model.eval()
 
-    # 추론
+    # Inference
     preds = []
     with torch.no_grad():
         idx = 0
@@ -250,7 +250,7 @@ def execute_predict(
 
     return {"x_nm": x_nm, "preds": preds}
 
-# ------------------ 예측 후 CSV 생성 ------------------
+# Generate CSV files after prediction
 def save_prediction_csvs(
     original_df: pd.DataFrame,
     pred_result: Dict[str, Any],
@@ -259,12 +259,12 @@ def save_prediction_csvs(
     device: str | None = None,
 ):
     """
-    original_df : 실험 스펙트럼 + 조건이 들어있는 DataFrame
-                  (200~800 nm 컬럼 이름: '200','201',... 형식 가정)
-    pred_result : execute_predict()의 반환값
+    original_df : DataFrame containing experimental spectra and conditions
+                  (assumes wavelength columns named '200','201',...,'800')
+    pred_result : Output of execute_predict()
                   {"x_nm":[200..800], "preds":[{"smiles":..., "y":[601]}, ...]}
-    out_csv_spectrum : 실험/예측 전체 스펙트럼을 넣을 CSV 경로
-    out_csv_metrics  : 분자별 MAE/RMSE/SID/SIS/SoftDTW를 넣을 CSV 경로
+    out_csv_spectrum : Output CSV path for full experimental + predicted spectra
+    out_csv_metrics  : Output CSV path for per-molecule MAE/RMSE/SID/SIS/SoftDTW metrics
     """
 
     if device is None:
@@ -273,11 +273,11 @@ def save_prediction_csvs(
 
     df = original_df.reset_index(drop=True).copy()
 
-    # --- 1) x축 / 예측 벡터 정리 ---
+    # Prepare x-axis and prediction vectors
     x_nm: List[int] = pred_result["x_nm"]
     nm_cols = [str(nm) for nm in x_nm]
 
-    # 실험 스펙트럼 컬럼 존재 여부 체크
+    # Check whether experimental spectrum columns exist
     missing = [c for c in nm_cols if c not in df.columns]
     if missing:
         raise ValueError(f"입력 DataFrame에 다음 파장 컬럼이 없습니다: {missing[:10]} ...")
@@ -286,13 +286,12 @@ def save_prediction_csvs(
     if len(preds_list) != len(df):
         raise ValueError(f"DataFrame row 수({len(df)})와 예측 개수({len(preds_list)})가 다릅니다.")
 
-    # (N, L) 행렬로 변환
+    # Convert to (N, L) matrix form
     pred_mat = np.array([row["y"] for row in preds_list], dtype=np.float32)
     exp_mat = df[nm_cols].to_numpy(dtype=np.float32)
 
-    # --- 2) 1번 CSV: 실험 + 예측 스펙트럼 전체 저장 ---
-
-    # 메타(분자/조건) 컬럼을 앞으로 배치
+    # CSV #1: Save full experimental + predicted spectra
+    # Place molecular and condition metadata columns at the front
     meta_candidates = [
         "Name", "ID", "DB", "DataKind",
         "smiles", "SMILES", "InChI", "inchi",
@@ -306,7 +305,7 @@ def save_prediction_csvs(
         if c in df.columns and c not in seen:
             meta_cols.append(c)
             seen.add(c)
-    # 나머지 non-spectrum 컬럼들도 뒤에 추가
+    #  Place molecular and condition metadata columns at the front
     for c in df.columns:
         if c in nm_cols or c in meta_cols:
             continue
@@ -314,7 +313,7 @@ def save_prediction_csvs(
 
     df_meta = df[meta_cols].copy()
 
-    # 실험/예측 컬럼 이름: exp_200, exp_201, ..., pred_200, pred_201, ...
+    # Experimental/predicted column naming: exp_200, exp_201, ..., pred_200, pred_201, ...
     exp_cols = [f"exp_{nm}" for nm in x_nm]
     pred_cols = [f"pred_{nm}" for nm in x_nm]
 
@@ -324,9 +323,8 @@ def save_prediction_csvs(
 
     df_spectrum.to_csv(out_csv_spectrum, index=False, encoding="utf-8-sig")
 
-    # --- 3) 2번 CSV: 분자별 metric (MAE, RMSE, SID, SIS, SoftDTW) ---
-
-    # SoftDTW 인스턴스 (안 되면 SoftDTW만 NaN 처리)
+    # CSV #2: Per-molecule metrics (MAE, RMSE, SID, SIS, SoftDTW)
+    # Initialize SoftDTW (if unavailable, SoftDTW values are set to NaN)
     try:
         soft_dtw = SoftDTW(use_cuda=(torch_device.type == "cuda"), gamma=0.2,
                            bandwidth=None, normalize=True,)
@@ -351,7 +349,7 @@ def save_prediction_csvs(
 
         sid_val_t = sid_loss(y_pred_t, y_true_t, mask_t, reduction="sum")
         sid_val = float(sid_val_t.detach().cpu().item())
-        # ★ SIS 정의: 1 / (1 + SID)  (0~1 범위의 similarity로 매핑)
+        # SIS definition: 1 / (1 + SID), mapped to a similarity score in [0, 1]
         sis_val = float(1.0 / (1.0 + sid_val))
 
         # --- SoftDTW ---
@@ -368,7 +366,7 @@ def save_prediction_csvs(
 
         rec = {}
 
-        # 기본 식별자/조건 정보도 같이 저장
+        #  Also store basic identifiers and condition metadata
         for col in ["Name", "ID", "DB",
                     "smiles", "SMILES", "InChI", "inchi",
                     "type", "pH_label", "dielectric_constant_avg", "Solvent"]:
@@ -404,11 +402,11 @@ def run_for_split(
     """
     os.makedirs(out_dir, exist_ok=True)
 
-    # 1) 실험 데이터 로드
+    # 1) Load experimental data
     exp_csv_path = to_wsl_path(exp_csv_path)
     df_exp = pd.read_csv(exp_csv_path)
 
-    # 2) 분자 식별자 추출 (smiles 우선, 없으면 InChI 사용)
+    # 2) Extract molecular identifiers (prefer SMILES, fall back to InChI)
     if "smiles" in df_exp.columns:
         smiles_list = df_exp["smiles"].astype(str).tolist()
 
@@ -443,14 +441,14 @@ def run_for_split(
     else:
         raise ValueError("실험 CSV에 'smiles'/'SMILES' 또는 'InChI'/'inchi' 컬럼이 필요합니다.")
 
-    # 3) 조건들 추출
+    # 3) Extract experimental conditions
     phlabel_list = df_exp["pH_label"].tolist() if "pH_label" in df_exp.columns else None
     dielectric_list = df_exp["dielectric_constant_avg"].tolist() if "dielectric_constant_avg" in df_exp.columns else None
     solvent_list = df_exp["Solvent"].tolist() if "Solvent" in df_exp.columns else None
 
-    # 4) 예측 수행
+    # 4) Run prediction
     pred_result = execute_predict(
-        smiles_list=smiles_list,          # ← InChI만 있던 경우에도 여기로 통일
+        smiles_list=smiles_list,
         ckpt_path=ckpt_path,
         config_json_path=config_json_path,
         phlabel_list=phlabel_list,
@@ -460,11 +458,11 @@ def run_for_split(
         batch_size=batch_size,
     )
 
-    # 5) CSV 경로 설정
+    # 5) Set output CSV paths
     out_csv_spectrum = os.path.join(out_dir, f"{split_name}_spectrum_exp_pred.csv")
     out_csv_metrics  = os.path.join(out_dir, f"{split_name}_metrics_per_molecule.csv")
 
-    # 6) CSV 생성
+    # 6)  Generate CSV files
     save_prediction_csvs(
         original_df=df_exp,
         pred_result=pred_result,
@@ -478,21 +476,21 @@ def run_for_split(
     print(" - metric CSV :", out_csv_metrics)
 
 def main():
-    # 공통 설정
+    # Common settings
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
-    # 모델 checkpoint / config
+    # odel checkpoint and configuration paths
     ckpt = r"C:\Users\analcheminfo\PycharmProjects\Graphormer_UV_VIS_AND_Fluoroscence\GP\models_All\graphormer_layer_modify\models\best_model_EM_trans.pth"
     cfg  = r"C:\Users\analcheminfo\PycharmProjects\Graphormer_UV_VIS_AND_Fluoroscence\GP\models_All\graphormer_layer_modify\models\config_eval_EM_trans.json"
 
-    # 평가할 데이터셋들 (train, test)
-    # → 여기만 실제 파일 경로에 맞게 수정하면 됨
+    # Datasets to evaluate (train, test)
+    # → Only these paths need to be adjusted to actual file locations
     datasets = [
         ("train", r"C:\Users\analcheminfo\PycharmProjects\Graphormer_UV_VIS_AND_Fluoroscence\graphormer_data\EM_stratified_train_clustered_resplit_with_mu_eps_fillZero.csv"),
         ("test",  r"C:\Users\analcheminfo\PycharmProjects\Graphormer_UV_VIS_AND_Fluoroscence\graphormer_data\EM_stratified_test_clustered_resplit_with_mu_eps_fillZero.csv"),
     ]
 
-    # 결과 저장 폴더
+    # Output directory for results
     out_dir = r"C:\Users\analcheminfo\PycharmProjects\Graphormer_UV_VIS_AND_Fluoroscence\GP\models_All\graphormer_layer_modify\models"
 
     for split_name, exp_csv in datasets:

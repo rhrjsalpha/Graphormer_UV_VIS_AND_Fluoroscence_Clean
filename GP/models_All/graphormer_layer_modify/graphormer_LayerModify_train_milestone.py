@@ -28,16 +28,17 @@ from GP.models_All.evaluate_metrics import evaluate_model_metrics
 from GP.Custom_Loss.SID_loss import sid_loss
 from GP.After_Training_Module.Caculate_Visualize_Each_Molecule_new import evaluate_split_per_sample
 
-
 def parse_epoch_from_path(path: str) -> int | None:
-    """파일명에 들어있는 _epoch{N}.pt 에서 N을 파싱."""
+    """Parse the epoch number N from a checkpoint filename of the form `_epoch{N}.pt`."""
     m = re.search(r"_epoch(\d+)\.pt$", os.path.basename(path))
     return int(m.group(1)) if m else None
 
+
 def find_latest_checkpoint(ckpt_dir: str | Path) -> str | None:
     """
-    ckpt_dir 안에서 '..._epoch{N}.pt' 패턴의 가장 큰 N을 찾아 경로를 반환.
-    없으면 None.
+    Search the given directory for checkpoint files matching the pattern
+    `*_epoch{N}.pt` and return the path with the largest epoch number N.
+    Returns None if no matching checkpoint is found.
     """
     ckpt_dir = str(ckpt_dir)
     cands = glob.glob(os.path.join(ckpt_dir, "*.pt"))
@@ -53,6 +54,7 @@ def find_latest_checkpoint(ckpt_dir: str | Path) -> str | None:
             best = p
     return best
 
+
 def load_legacy_checkpoint(
     ckpt_path: str,
     model,
@@ -61,25 +63,32 @@ def load_legacy_checkpoint(
     map_location: str | torch.device = "cpu",
 ):
     """
-    예전 형식(모델 state_dict만 있는 경우 포함)도 로드 가능하게.
-    반환: (start_epoch:int|None, had_optimizer:bool, had_scheduler:bool)
+    Load checkpoints in both current and legacy formats,
+    including checkpoints that only contain a model `state_dict`.
+
+    Returns:
+        (start_epoch: int | None,
+         had_optimizer: bool,
+         had_scheduler: bool)
     """
     blob = torch.load(ckpt_path, map_location=map_location)
 
-    # 1) 모델 가중치 추출
+    # 1) Extract model weights
     if isinstance(blob, dict) and "model" in blob:
         state_dict = blob["model"]
     elif isinstance(blob, dict) and "state_dict" in blob:
         state_dict = blob["state_dict"]
     elif isinstance(blob, dict):
-        # 키들이 파라미터처럼 보이면 바로 사용
+        # If keys look like parameter names, use them directly
         state_dict = blob
     else:
-        raise ValueError(f"알 수 없는 체크포인트 형식: {type(blob)}")
+        raise ValueError(f"Unknown checkpoint format: {type(blob)}")
 
-    (model.module if hasattr(model, "module") else model).load_state_dict(state_dict, strict=False)
+    (model.module if hasattr(model, "module") else model).load_state_dict(
+        state_dict, strict=False
+    )
 
-    # 2) 옵티마이저/스케줄러 (있을 때만)
+    # 2) Load optimizer / scheduler states if available
     had_opt = False
     had_sch = False
     if isinstance(blob, dict) and "optimizer" in blob and blob["optimizer"] and optimizer is not None:
@@ -95,23 +104,27 @@ def load_legacy_checkpoint(
         except Exception:
             pass
 
-    # 3) 시작 epoch 추정
+    # 3) Infer the starting epoch
     if isinstance(blob, dict) and "epoch" in blob:
-        start_epoch = int(blob["epoch"]) + 1  # 보통 다음 epoch부터
+        start_epoch = int(blob["epoch"]) + 1  # usually resume from the next epoch
     else:
-        # 파일명에서 파싱
+        # Fallback: parse from filename
         ep = parse_epoch_from_path(ckpt_path)
         start_epoch = (ep + 1) if (ep is not None) else None
 
     return start_epoch, had_opt, had_sch
 
-# Small Utils
+
+# Small utilities
 def is_main_process() -> bool:
+    """Return True if this is the main (rank 0) process or DDP is not initialized."""
     if not torch.distributed.is_available() or not torch.distributed.is_initialized():
         return True
     return torch.distributed.get_rank() == 0
 
+
 def _safe_makedirs(p: str | None):
+    """Create a directory if it does not exist (safe for nested paths)."""
     if p and not os.path.exists(p):
         Path(p).mkdir(parents=True, exist_ok=True)
 
@@ -125,7 +138,7 @@ def save_milestone_checkpoint(
     scheduler=None,
     extra_state: dict | None = None,
 ):
-    """마일스톤용 체크포인트 저장(DDP면 rank0만)."""
+    """Save a milestone checkpoint (rank 0 only when using DDP)."""
     if not is_main_process():
         return None
     _safe_makedirs(save_dir)
@@ -141,8 +154,9 @@ def save_milestone_checkpoint(
     torch.save(state, path)
     return path
 
+
 def append_metrics_csv(csv_path: str, row: dict):
-    """CSV에 한 줄 append(헤더 자동). DDP면 rank0만."""
+    """Append a single row to a CSV file with automatic header handling (rank 0 only in DDP)."""
     if not is_main_process():
         return
     _safe_makedirs(os.path.dirname(csv_path))
@@ -153,14 +167,18 @@ def append_metrics_csv(csv_path: str, row: dict):
             w.writeheader()
         w.writerow(row)
 
+
 def _move_tensors_to_device(batch: dict, device: torch.device) -> dict:
-    """딕셔너리에서 텐서만 device로 이동."""
+    """Move only tensor values in a dictionary to the specified device."""
     return {k: (v.to(device) if torch.is_tensor(v) else v) for k, v in batch.items()}
+
 
 def _assert_required_meta_once(batch: dict, config: dict, *, where: str = "train"):
     """
-    데이터셋이 생성해주는 메타 텐서가 있는지 1회 확인.
-    config의 플래그에 따라 필요한 키만 강제합니다.
+    Perform a one-time check to ensure that the dataset provides
+    all required meta tensors.
+
+    Only the keys required by the configuration flags are enforced.
     """
     def need(name: str, default: bool) -> bool:
         return bool(config.get(name, default))
@@ -169,39 +187,53 @@ def _assert_required_meta_once(batch: dict, config: dict, *, where: str = "train
         assert "x_cat_onehot_meta" in batch, f"[{where}] missing x_cat_onehot_meta"
     if need("global_onehot_embedding_split", False):
         assert "global_features_cat_meta" in batch, f"[{where}] missing global_features_cat_meta"
-    if need("edge_onehot_embedding_split", True):  # 기본적으로 엣지 onehot 메타는 필요
+    if need("edge_onehot_embedding_split", True):  # edge one-hot meta is required by default
         assert "edge_onehot_meta" in batch, f"[{where}] missing edge_onehot_meta"
 
-# ==== output layer 제어 유틸 ===================================================
+
+# ==== Output-layer control utilities ==========================================
 def _unwrap(m):
+    """Return the underlying module if wrapped by DDP."""
     return m.module if hasattr(m, "module") else m
+
 
 def _get_output_layer(model):
     m = _unwrap(model)
     if hasattr(m, "output_layer"):
         return m.output_layer
-    # fallback: 이름으로 탐색
+    # Fallback: search by module name
     for name, mod in m.named_modules():
         if name.endswith("output_layer") or name == "head" or "output_layer" in name:
             return mod
-    raise AttributeError("GraphormerModel에서 output_layer 모듈을 찾지 못했습니다.")
+    raise AttributeError("Failed to locate the output_layer module in GraphormerModel.")
+
 
 def _set_requires_grad(module, flag: bool):
+    """Enable or disable gradient computation for all parameters in a module.
+    output layer freeze / unfreeze"""
     for p in module.parameters():
         p.requires_grad = flag
 
+
 def _add_params_to_optimizer(optimizer, params, lr=None, weight_decay=None):
+    """
+    Add new parameters to an existing optimizer as a separate parameter group.
+    Returns True if a new group was added.
+    use : apply new param after unfreeze
+    """
     existing = {id(p) for g in optimizer.param_groups for p in g["params"]}
     new_params = [p for p in params if id(p) not in existing]
     if new_params:
         group = {"params": new_params}
-        if lr is not None: group["lr"] = lr
-        if weight_decay is not None: group["weight_decay"] = weight_decay
+        if lr is not None:
+            group["lr"] = lr
+        if weight_decay is not None:
+            group["weight_decay"] = weight_decay
         optimizer.add_param_group(group)
         return True
     return False
 
-# ==== 마일스톤 평가 ============================================================
+# ==== Milestone evaluation ====================================================
 @torch.no_grad()
 def _evaluate_for_milestone(
     model,
@@ -213,7 +245,7 @@ def _evaluate_for_milestone(
     model.eval()
     soft_dtw = SoftDTW(use_cuda=(device.type == "cuda"), gamma=0.2, bandwidth=None, normalize=True)
 
-    # 평가 실행
+    # Run evaluation
     if split == "train":
         is_val, is_cv = False, False
     elif split == "val":
@@ -255,57 +287,49 @@ def _evaluate_for_milestone(
     }
 
 # --------------------------------------------
-# 메인 학습 함수 (체크포인트 + 마일스톤 로깅 + 단계적 unfreeze)
+# Main training function (checkpointing + milestone logging + progressive unfreezing)
 # --------------------------------------------
 def train_model_ex_porb(
     *,
     config: Dict,
-    save_milestones: list[int] | None = None,       # 예: [200,300,400]
-    milestone_metrics_csv: str | None = None,       # 생략 시 exp_dir/milestone_metrics.csv
+    save_milestones: list[int] | None = None,       # [200,300,400]
+    milestone_metrics_csv: str | None = None,       # defaults to exp_dir/milestone_metrics.csv
     run_id: str = "run",
     fold_idx: int = -1,
     target_type: str = "exp_spectrum",
 
-    # 손실 구성
+    # Loss configuration
     loss_function_full_spectrum: List[str] = ("MSE",),
-    loss_function_ex: List[str] = ("SoftDTW",),
-    loss_function_prob: List[str] = ("SoftDTW",),
+    loss_function_ex: List[str] = ("SoftDTW",), # 필요 없는 것 -> 삭제 필요
+    loss_function_prob: List[str] = ("SoftDTW",), # 필요 없는 것 -> 삭제 필요
 
-    # 하이퍼파라미터
+    # Hyperparameters
     num_epochs: int = 10,
     batch_size: int = 64,
-    n_pairs: int = 50,
+    n_pairs: int = 50, # 필요 없는 것 -> 삭제 필요
     learning_rate: float = 1e-4,
 
-    # 데이터 소스
+    # Data sources
     dataset_path: str | None = None,
     test_dataset_path: str | None = None,
     DATASET=None,
     TEST_VAL_DATASET=None,
 
-    # 부가 옵션
-    alpha: float = 0.12,
+    # Additional options
+    alpha: float = 0.12, # softdtw loss, hyperparam
     cv_context: Optional[Dict[str, Any]] = None,
     is_cv: bool = False,
-    nominal_feature_vocab=None,
-    continuous_feature_names=None,
-    global_cat_dim=0,
-    global_cont_dim=0,
-    global_feature_names: List[str] | None = None,
-    ex_normalize: str | None = "ex",
-    prob_normalize: str | None = "prob",
     patience: int | None = None,
     num_workers: int = 0,
-    debug: bool = False,
-    use_gradnorm: bool = True,
+    use_gradnorm: bool = True, # hyper param
 
-    # 그림 저장 옵션
+    # Visualization options
     draw_overlays_on_milestone: bool = False,
     overlay_topk: int = 8,
     overlay_save_all: bool = False,
     figure_milestones: list[int] | None = None,
 
-    # 전이학습/가중치 로드
+    # Transfer learning / weight loading
     init_from_ckpt: str | None = None,
     load_strict: bool | None = None,
     ignore_prefixes: tuple[str, ...] = ("output_layer",),
@@ -314,7 +338,7 @@ def train_model_ex_porb(
     resume_force_start_epoch: int | None = None,
 ) -> Tuple[Dict, str]:
 
-    # ---------------- 공통 설정 ----------------
+    # ---------------- Common setup ----------------
     def set_seed(seed: int = 42) -> None:
         import random
         random.seed(seed); np.random.seed(seed)
@@ -328,7 +352,7 @@ def train_model_ex_porb(
     cv_context.setdefault("is_cv", bool(is_cv))
     is_cv_effective = bool(cv_context["is_cv"])
 
-    # ---------------- 데이터 로딩 ----------------
+    # ---------------- Data loading ----------------
     if DATASET is None:
         dataset = UnifiedSMILESDataset(
             csv_file=dataset_path,
@@ -358,7 +382,7 @@ def train_model_ex_porb(
     else:
         dataset = DATASET
 
-    # 학습 로더
+    # Training data loader
     train_collate = partial(graph_collate_fn, ds=dataset)
     dataloader = DataLoader(
         dataset, batch_size=batch_size, shuffle=True,
@@ -367,7 +391,7 @@ def train_model_ex_porb(
         collate_fn=train_collate,
     )
 
-    # 평가용 train 로더
+    # training evaluation loader
     train_eval_collate = partial(graph_collate_fn, ds=dataset)
     train_eval_loader = DataLoader(
         dataset, batch_size=batch_size, shuffle=False,
@@ -376,12 +400,12 @@ def train_model_ex_porb(
         collate_fn=train_eval_collate,
     )
 
-    # 메타 필수 체크 1회
+    # One-time validation of required meta tensors
     for _b in train_eval_loader:
         _assert_required_meta_once(_b, config, where="eval")
         break
 
-    # CV면 val, 아니면 test 데이터셋 구성
+    # Use validation set for CV; otherwise, use the test dataset
     if TEST_VAL_DATASET is not None:
         dataset_eval2 = TEST_VAL_DATASET
     else:
@@ -423,7 +447,7 @@ def train_model_ex_porb(
         _assert_required_meta_once(_b, config, where=("val" if is_cv_effective else "test"))
         break
 
-    # ---------------- 경로/메타 ----------------
+    # ---------------- Paths and metadata ----------------
     def _slug_from_config(cfg: Dict[str, Any], target_type: str) -> str:
         arch = f"ed{cfg.get('embedding_dim','x')}-L{cfg.get('num_layers','x')}-H{cfg.get('num_heads','x')}"
         data = f"ir{tuple(cfg.get('intensity_range',(200,800)))}-ex{cfg.get('ex_normalize')}-pb{cfg.get('prob_normalize')}"
@@ -475,23 +499,22 @@ def train_model_ex_porb(
     best_epoch = 0
     no_improve = 0
 
-    # ---------------- 모델/옵티마이저/손실 ----------------
+    # ---------------- Model / optimizer / loss  ----------------
     model = GraphormerModel(config).to(device)
 
-    # --- 모델 생성 직후, 옵티마이저 만들기 전에 ---
-    model = GraphormerModel(config).to(device)
+    #model = GraphormerModel(config).to(device)
 
-    backbone_wd = float(config.get("base_weight_decay", 0.0))  # 언프리즈 전(=백본) WD
-    head_wd = config.get("out_unfreeze_weight_decay", None)  # 언프리즈 후 헤드 WD(없으면 백본 WD)
+    backbone_wd = float(config.get("base_weight_decay", 0.0))  # weight decay before unfreezing (backbone)
+    head_wd = config.get("out_unfreeze_weight_decay", None)  # weight decay for the output head after unfreezing (falls back to backbone WD if not specified)
 
     if config.get("out_freeze", False):
         try:
             head = _get_output_layer(model)
-            _set_requires_grad(head, False)  # ★ 헤드 미리 동결
+            _set_requires_grad(head, False)  # freeze the output head in advance
         except Exception:
             pass
 
-    # 이제 trainable_params에는 헤드가 빠짐
+    # trainable_params excludes the output head
     trainable_params = [p for p in model.parameters() if p.requires_grad]
     optimizer = optim.Adam(
         trainable_params,
@@ -499,7 +522,7 @@ def train_model_ex_porb(
         weight_decay=backbone_wd,
     )
 
-    # ── 기존 동작 유지: out_freeze=False일 때만 더미 forward로 head를 먼저 생성 ──
+    # build the output head via a dummy forward pass only when out_freeze=Fals
     if config.get("out_build_in_forward", False) and not config.get("out_freeze", False):
         with torch.no_grad():
             _tmp_loader = DataLoader(
@@ -515,7 +538,7 @@ def train_model_ex_porb(
                 target_type=target_type
             )
 
-    # --- 동결/해제 스케줄 파라미터
+    # Freeze / unfreeze scheduling parameters
     out_freeze: bool = bool(config.get("out_freeze", False))
     out_unfreeze_epoch: int | None = config.get("out_unfreeze_epoch", None)
     out_unfreeze_lr: float | None = config.get("out_unfreeze_lr", None)
@@ -526,7 +549,7 @@ def train_model_ex_porb(
         n_tr  = sum(p.numel() for p in trainable_params)
         print(f"[Param] total={n_all:,} | trainable={n_tr:,} | frozen={n_all - n_tr:,}")
 
-    # (선택) transfer init
+    # (Optional) transfer init
     if init_from_ckpt:
         state = torch.load(init_from_ckpt, map_location=device)
         def _try_load(_state, _strict: bool):
@@ -588,7 +611,7 @@ def train_model_ex_porb(
         history[f"weight_{nm}"] = []
     first_losses_vec: torch.Tensor | None = None
 
-    # ---- Resume from checkpoint (legacy 지원) --------------------------------
+    # Resume from checkpoint
     start_epoch = 1
     ckpt_dir = Path(save_root) / _slug_from_config(config, target_type) / ("cv" if is_cv_effective else "final") / "checkpoints"
     target_resume = None
@@ -617,33 +640,33 @@ def train_model_ex_porb(
         history = {k: [] for k in history.keys()} if isinstance(history, dict) else {"total_loss": []}
         print(f"[Resume] start_epoch={start_epoch} (optimizer_loaded={had_opt})")
 
-    # ---- Resume 시 이미 unfreeze 시점이 지났다면 바로 unfreeze (head가 있다면)
+    # If resuming past the scheduled unfreeze epoch, immediately unfreeze the head (if present)
     if out_freeze and out_unfreeze_epoch is not None and start_epoch > out_unfreeze_epoch:
-        # head가 생성되어 있다면 즉시 편입
+        # Immediately attach the output head if it has already been instantiated
         try:
             head = _get_output_layer(model)
             _set_requires_grad(head, True)
             added = _add_params_to_optimizer(
                 optimizer,
                 list(head.parameters()),
-                lr=out_unfreeze_lr or learning_rate,  # ◀ 헤드만 다른 LR
-                weight_decay=head_wd if head_wd is not None else backbone_wd  # ◀ 헤드 WD
+                lr=out_unfreeze_lr or learning_rate,
+                weight_decay=head_wd if head_wd is not None else backbone_wd
             )
             if is_main_process():
                 print(f"[Resume-Unfreeze] output_layer unfrozen immediately (start_epoch={start_epoch} > unfreeze={out_unfreeze_epoch})."
                       f"{' (added new param group)' if added else ''}")
         except Exception:
-            # 아직 head가 생성되지 않았다면, 첫 forward 후 스케줄 훅에서 다 처리됨
+            # If the head has not been created yet, it will be handled, after the first forward pass via the scheduled hook
             pass
 
-    # ---------------- 학습 루프 ----------------
-    head_frozen_applied = False  # out_freeze=True인 경우, 첫 forward 직후 한 번 freeze 적용 여부
+    # ---------------- main training loop ----------------
+    head_frozen_applied = False  # Indicates whether the output head has been frozen once, immediately after the first forward pass when out_freeze=True
 
     for epoch in range(start_epoch, num_epochs + 1):
-        # --- epoch 시작 Hook: 지정 epoch에 도달하면 unfreeze 시도
+        # Epoch-begin hook: attempt to unfreeze the output head when the specified epoch is reached
         if out_freeze and out_unfreeze_epoch is not None and (epoch == out_unfreeze_epoch):
             try:
-                head = _get_output_layer(model)  # 생성되어 있어야 함(첫 배치 이후에는 보장)
+                head = _get_output_layer(model)  #The output head must already be instantiated (guaranteed after the first batch)
                 _set_requires_grad(head, True)
                 added = _add_params_to_optimizer(
                     optimizer, list(head.parameters()),
@@ -655,7 +678,7 @@ def train_model_ex_porb(
                           f"{' (added new param group)' if added else ''} "
                           f"lr={out_unfreeze_lr or learning_rate}, wd={out_unfreeze_wd}")
             except Exception:
-                # 아직 head가 생성 전이라면, 아래 첫 배치 이후에도 다시 시도됨
+                # If the head has not been created yet, unfreezing will be retried after the first batch
                 pass
 
         t0 = time.time()
@@ -677,12 +700,12 @@ def train_model_ex_porb(
             batch_data = {k: v for k, v in batch_t.items() if k != "targets"}
             targets = batch_t["targets"]
 
-            # ------- 첫 forward 직후: head 생성 시점에 freeze 적용(초기 out_freeze=True인 경우)
+            # Immediately after the first forward pass: apply freezing at the moment the output head is created (when initial out_freeze=True)
             if out_freeze and not head_frozen_applied:
-                # 아직 head가 없을 수도 있으므로 먼저 forward로 생성
+                # The output head may not exist yet, so perform a forward pass to create it
                 outputs = model(batch_data, targets=targets, target_type=target_type)
 
-                # 생성되었으면 즉시 requires_grad=False로 묶어두고, optimizer엔 이미 포함 안 됨
+                # Once created, immediately set requires_grad=False; the head is not yet included in the optimizer
                 try:
                     head = _get_output_layer(model)
                     _set_requires_grad(head, False)
@@ -690,7 +713,7 @@ def train_model_ex_porb(
                     if is_main_process():
                         print("[Init-Freeze] output_layer is FROZEN right after first forward.")
                 except Exception:
-                    # head가 이 시점에도 없다면 모델 구조상 head가 별도로 없을 수 있음
+                    # If the head is still not present at this point, the model architecture may not define a separate output head
                     pass
             else:
                 outputs = model(batch_data, targets=targets, target_type=target_type)
@@ -749,15 +772,15 @@ def train_model_ex_porb(
             else:
                 raise NotImplementedError("현재 exp_spectrum 경로만 지원")
 
-            # --- 첫 에폭 모드 여부
+            # Check whether this is the first epoch
             first_epoch_mode = (first_losses_vec is None)
 
             if first_epoch_mode:
-                # 에폭 1: 정규화/GradNorm 없이 동일 가중치로 합산
+                # Epoch 1: sum losses with equal weights (no normalization or GradNorm applied)
                 weights = torch.ones((num_losses,), device=device, dtype=avg_batch_losses.dtype)
                 total_loss = torch.sum(avg_batch_losses)
             else:
-                # 에폭 2~: 첫 에폭 평균으로 정규화 + (옵션) GradNorm
+                # Epochs ≥ 2: normalize losses by the first-epoch averages and optionally apply GradNorm
                 norm_losses = avg_batch_losses / first_losses_vec
                 if use_gradnorm:
                     weights = gradnorm.compute_weights(norm_losses, model)
@@ -778,8 +801,7 @@ def train_model_ex_porb(
                 running_norms += (avg_batch_losses / first_losses_vec).detach()
             running_weights += weights.detach()
 
-            # --- 배치 시작부에서 unfreeze 시점이었는데 head가 없어서 실패했다면,
-            #     head가 이제 생성됐으니 여기서도 한 번 더 시도
+            # If unfreezing failed at epoch start due to a missing head, retry here after the head has been created
             if out_freeze and out_unfreeze_epoch is not None and (epoch == out_unfreeze_epoch):
                 try:
                     head = _get_output_layer(model)
@@ -803,7 +825,8 @@ def train_model_ex_porb(
         mean_losses = running_losses / batches
 
         if first_losses_vec is None:
-            # 첫 에폭: 정규화 기준이 아직 없으므로 1.0으로 고정
+            # first loss deveded by it selves = 1
+            # First epoch: no normalization baseline is available yet, so normalized losses are fixed to 1.0
             first_losses_vec = mean_losses.detach().clamp_min(1e-12)
             mean_norms = torch.ones_like(mean_losses)
         else:
@@ -811,12 +834,12 @@ def train_model_ex_porb(
 
         mean_weights = running_weights / batches
 
-        # ▶ 추가: 정규화 합(각 loss를 첫 에폭 평균으로 나눈 값의 합)
+        # normalized total loss (sum of each loss divided by its first-epoch average) \\\\\
         norm_total = float(mean_norms.sum().item())
         raw_total = float(epoch_total)
 
         history["total_loss"].append(raw_total)
-        history["normalized_total_loss"].append(norm_total)  # ← 추가 기록
+        history["normalized_total_loss"].append(norm_total)
         for j, nm in enumerate(loss_names):
             history[f"loss_{nm}"].append(float(mean_losses[j].item()))
             history[f"normalized_loss_{nm}"].append(float(mean_norms[j].item()))
@@ -828,7 +851,7 @@ def train_model_ex_porb(
             for nm in loss_names
         )
 
-        # ▶ 출력 변경: raw total 과 norm_sum 둘 다 보여주기
+        # display both the raw total loss and the normalized loss sum
         display_total = norm_total
         print(
             f"Epoch {epoch:03d}/{num_epochs} | total {display_total:.4f} | "
@@ -836,7 +859,7 @@ def train_model_ex_porb(
             flush=True,
         )
 
-        # ---------------- 성능 마일스톤: ckpt 저장 + train & (val|test) 평가/기록 ----------------
+        # Performance milestone: save checkpoint and evaluate/log train & (val|test) metrics
         if (epoch in metric_ms) and is_main_process():
             ckpt_dir = str(exp_dir / "checkpoints")
             ckpt_path = save_milestone_checkpoint(
@@ -882,7 +905,7 @@ def train_model_ex_porb(
                 **base_meta, "split": split2, "loss": None, **eval2_metrics
             })
 
-        # ---------------- 그림 마일스톤: 스펙트럼 오버레이 저장만 별도로 ----------------
+        # Figure milestone:save spectrum overlay visualizations separately
         if draw_overlays_on_milestone and (epoch in fig_ms) and is_main_process():
             mdl = _unwrap(model)
             mdl.eval()
@@ -915,7 +938,7 @@ def train_model_ex_porb(
                     topk_overlay=overlay_topk, save_all_overlays=overlay_save_all
                 )
 
-        # ---------------- 베스트/얼리 스톱 ----------------
+        # Best model tracking / early stopping
         if epoch_total + 1e-12 < best_combined:
             best_combined = epoch_total
             best_epoch = epoch
@@ -927,7 +950,7 @@ def train_model_ex_porb(
                 print(f"[EarlyStop] {patience} epochs no improvement. Stop at {epoch}.")
                 break
 
-    # ---------------- 학습 후 평가 (Train & (Val|Test)) ----------------
+    # Post-training evaluation (Train & (Val|Test))
     results: Dict = {}
     config_out = dict(config); config_out["out_of_training"] = True
     model_eval = GraphormerModel(config_out).to(device)
@@ -942,7 +965,7 @@ def train_model_ex_porb(
         )
     )
 
-    # eval2: CV면 val, 아니면 test
+    # eval2: validation set for CV, otherwise the test set
     results.update(
         evaluate_model_metrics(
             model_eval, eval2_loader, target_type, device,
@@ -959,7 +982,7 @@ def train_model_ex_porb(
 # ====== TRAIN-ONLY MAIN ======
 from pathlib import Path
 import time
-import pandas as pd  # (원하면 안 써도 됨. 결과 저장 안 할 거면 import 제거 가능)
+import pandas as pd
 from GP.data_prepare.Pre_Defined_Vocab_Generator import generate_graphormer_config
 
 # ── Silence RDKit + Numba warnings (put this at the very top) ──

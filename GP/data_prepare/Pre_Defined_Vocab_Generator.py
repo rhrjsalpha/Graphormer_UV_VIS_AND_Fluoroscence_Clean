@@ -1,10 +1,10 @@
 import pandas as pd
 import numpy as np
 from typing import Iterable
-# 맨 위에 이미 있다면 유지, 없다면 추가
 from typing import Optional, List, Tuple, Dict
 # from click.formatting import iter_rows
 from rdkit import Chem
+
 try:
     from GP.data_prepare.Chem_Graph_Utils import mol_from_text
 except Exception:
@@ -56,7 +56,6 @@ def _normalize_solvent_cell(cell: str) -> str:
     uniq = sorted(set(p.strip() for p in parts if p.strip()))
     return " + ".join(uniq) if uniq else "Unknown"
 
-from typing import Optional, List, Tuple, Dict
 def build_vocabs_from_df(
     df: pd.DataFrame,
     nominal_cols: Optional[List[str]] = None,
@@ -187,10 +186,6 @@ def build_atomic_num_vocab_from_dfs(
         return [0] + uniq
     return uniq
 # =======================================================================
-import pandas as pd
-from typing import List, Tuple, Dict
-import pandas as pd
-from rdkit import Chem
 
 def generate_graphormer_config(dataset_path_list: List[str],
                                 mode: str = "cls_only",

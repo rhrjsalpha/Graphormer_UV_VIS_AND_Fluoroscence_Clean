@@ -8,7 +8,7 @@ import numpy as np
 from typing import List, Optional, Dict, Any, Tuple
 
 
-# --- (유지) 데이터 오류로 생기는 고립 H 제거(선택적) ---
+# --- 데이터 오류로 생기는 고립 H 제거 ---
 def _drop_isolated_hydrogens(mol: Chem.Mol) -> Chem.Mol:
     edit = Chem.RWMol(mol)
     to_remove = [a.GetIdx() for a in mol.GetAtoms() if a.GetAtomicNum() == 1 and a.GetDegree() == 0]
@@ -17,7 +17,7 @@ def _drop_isolated_hydrogens(mol: Chem.Mol) -> Chem.Mol:
     return edit.GetMol()
 
 
-# --- (유지) Normalize만 적용: reionize/uncharge 금지 ---
+# --- Normalize만 적용: reionize/uncharge 하지 않음, 이미 데이터 준비시 진행 하였음 ---
 def _normalize_without_reionize_uncharge(mol: Chem.Mol) -> Chem.Mol | None:
     if mol is None:
         return None
@@ -29,7 +29,7 @@ def _normalize_without_reionize_uncharge(mol: Chem.Mol) -> Chem.Mol | None:
     return mol
 
 
-# --- (신규) 토토머 전체 전개 ---
+# --- 토토머 전체 전개 ---
 def enumerate_tautomers_all(mol: Chem.Mol, dedup: bool = True, max_count: Optional[int] = None) -> List[Chem.Mol]:
     """
     RDKit의 TautomerEnumerator로 가능한 토토머를 전개.
@@ -90,7 +90,7 @@ def mol_from_text(text: str) -> Optional[Chem.Mol]:
     if mol is None:
         return None
 
-    # 고립 H 정리(옵션)
+    # 고립 H 정리
     try:
         mol = _drop_isolated_hydrogens(mol)
     except Exception:
@@ -99,7 +99,7 @@ def mol_from_text(text: str) -> Optional[Chem.Mol]:
     # Normalize만
     mol = _normalize_without_reionize_uncharge(mol)
 
-    # 부분전하(옵션)
+    # 부분전하 계산
     try:
         AllChem.ComputeGasteigerCharges(mol)
     except Exception:
@@ -376,7 +376,7 @@ def mol_to_graph_customized(
     edge_index = np.array(edge_indices, dtype=int).T if edge_indices else np.empty((2, 0), dtype=int)
 
     return {
-        'x_cat': x_cat,          # ✅ 이름은 유지하지만 "정수 인덱스" [N, F_cat]
+        'x_cat': x_cat,          # 이름은 유지하지만 "정수 인덱스" [N, F_cat]
         'x_cont': x_cont,        # float32 [N, F_cont]
         'adj': adj,              # bool [N, N]
         'edge_index': edge_index,  # int [2, E]
